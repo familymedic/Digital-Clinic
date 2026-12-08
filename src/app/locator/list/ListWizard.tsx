@@ -400,8 +400,8 @@ export default function ListWizard() {
                   {needsDocs ? "PMDC or HCC registration number" : "Drug licence number (optional)"}
                 </label>
                 <input id="oreg" value={registration} onChange={(e) => setRegistration(e.target.value)} maxLength={300} className={inputCls} data-testid="list-registration"
-                  placeholder={needsDocs ? "e.g. PMDC 12345-S or HCC / SHCC number" : "Only if you have it"} />
-                {needsDocs && <p className="mt-1.5 text-xs text-ink-500">Our team checks it before you pay. For a clinic, hospital or lab give the doctor&rsquo;s PMDC number or the Healthcare Commission (HCC) registration.</p>}
+                  placeholder={needsDocs ? "e.g. PMDC 12345-S or a Healthcare Commission number" : "Only if you have it"} />
+                {needsDocs && <p className="mt-1.5 text-xs text-ink-500">Our team checks it before you pay. For a clinic, hospital or lab give the doctor&rsquo;s PMDC number or the registration from your provincial Healthcare Commission (for example SHCC in Sindh or PHC in Punjab).</p>}
               </div>
               <details className="rounded-2xl bg-[#f3f9f7] p-3.5">
                 <summary className="cursor-pointer text-sm font-extrabold text-teal-800">Add a certificate photo or email (optional, helps us approve faster)</summary>

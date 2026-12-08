@@ -2,117 +2,30 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import PageHeader from "@/components/PageHeader";
 import AdminGuard from "@/components/AdminGuard";
 import { supabase } from "@/lib/supabaseClient";
 import AdminDoctorViews from "@/components/AdminDoctorViews";
 import AdminPageInterest from "@/components/AdminPageInterest";
+import { BarChart, BarList, Card, LineChart, Tile } from "@/components/metrics/MetricsCharts";
+import {
+  MAX_CUSTOM_DAYS, PRESETS, addDays, aggregate, appAggregate, compactPkr, dayKey, dayStartMs, deltaText, longDate,
+  makePeriod, previousPeriod, rangeText, ratioText, shortDate,
+  type AppRow, type ConsultRow, type FlowRow, type PayRow, type PresetKey, type ViewRow,
+} from "@/lib/metricsData";
+import { buildCsv, downloadBlob, fileStem, renderPartnerPdf, renderPng, type ExportInput } from "@/lib/metricsExport";
 
-// Business metrics (2026-09-15) — the physician asked for a way to
-// review "how are we doing as a business": site traffic (0036) plus a
-// booking/revenue snapshot pulled from data this app already has
-// (consultations, payments — no new tracking needed for those). Kept
-// deliberately separate from anything about WHICH medications get
-// prescribed: see the code comment on PageViewTracker and the
-// conversation this was scoped in — a metric tied to prescribing volume
-// for the purpose of a pharma commission was not built here, since
-// paying (or being paid) based on what a doctor prescribes is a
-// conflict of interest this platform doesn't take on, whatever it's
-// labeled in the UI. If a transparent, aggregate view of commonly-
-// prescribed medications is ever wanted for the practice's own clinical/
-// formulary insight — with no money attached to it — that's a separate,
-// clearly-scoped feature to design on its own.
+// Business metrics, redesigned 2026-12-08: dark theme, bigger type, period buttons (Today, 7, 30,
+// 90 days or a custom range of up to 180 days), a comparison with the period before, charts, and
+// one Export button (partner report PDF without money or patient counts, an image of the page for
+// WhatsApp, and a CSV).
 //
-// All three data sources here (site_page_views, consultations, payments)
-// already have an admin-only SELECT policy from earlier migrations
-// (0036, 0026) — this page reads them directly via the client, no new
-// API route needed, same pattern as every other admin screen.
+// Data sources are the same as before and need no new migration: site_page_views (0036),
+// consultations and payments (admin-only SELECT policies), admin_patient_flow_rows() (0040) and
+// app_install_events (0060, read fail-soft). Everything is counted in the browser, in Pakistan
+// time, from rows read in pages of 1,000 (Supabase caps one request at 1,000 rows).
 
-interface PageViewRow {
-  path: string;
-  referrer_host: string | null;
-  visitor_id: string;
-  created_at: string;
-}
-
-interface ConsultationRow {
-  status: string;
-  created_at: string;
-}
-
-interface PaymentRow {
-  status: string;
-  amount: number;
-  refunded_amount: number | null;
-  created_at: string;
-}
-
-// Patient-flow addition (2026-09-18, physician request): every account
-// gets an auto-created "self" family_members row (relationship='self')
-// at signup, so that row's created_at doubles as "when this family
-// registered." Read via admin_patient_flow_rows() (0040), a
-// security-definer function that already excludes doctor/admin
-// accounts and returns only what's needed for these counts — never a
-// patient's name or date of birth.
-interface PatientFlowRow {
-  account_id: string;
-  relationship: string;
-  created_at: string;
-}
-
-// Installed-app tracking (2026-10-04, physician request): read from
-// app_install_events (0060). Fetched SEPARATELY and fail-soft — if the
-// migration hasn't been run yet, the "Installed app" section just stays
-// hidden and everything else on this page works exactly as before.
-interface AppEventRow {
-  event_type: "installed" | "app_opened";
-  platform: "android" | "ios" | "desktop" | "other";
-  visitor_id: string;
-  created_at: string;
-}
-
-const PLATFORM_LABELS: Record<AppEventRow["platform"], string> = {
-  android: "Android",
-  ios: "iPhone / iPad",
-  desktop: "Desktop",
-  other: "Other",
-};
-
-const WINDOWS = [
-  { key: "today", label: "Today", days: 1 },
-  { key: "7d", label: "Last 7 days", days: 7 },
-  { key: "30d", label: "Last 30 days", days: 30 },
-] as const;
-
-function windowStart(days: number): Date {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() - (days - 1));
-  return d;
-}
-
-function topCounts(values: (string | null)[], limit: number): { key: string; count: number }[] {
-  const counts = new Map<string, number>();
-  for (const v of values) {
-    const key = v ?? "(direct / unknown)";
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return Array.from(counts.entries())
-    .map(([key, count]) => ({ key, count }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, limit);
-}
-
-// Supabase returns at most 1,000 rows per request. Any list that can grow
-// past that MUST be read in pages, or its counts silently freeze at 1,000
-// (this is exactly what happened to the 30-day page-view total, 2026-10-05).
-// `page` builds one ranged query; pages are read until a short one comes
-// back. A hard ceiling stops a runaway loop.
 async function fetchAllPages<T>(
-  page: (
-    from: number,
-    to: number
-  ) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>
 ): Promise<{ data: T[] | null; error: string | null }> {
   const pageSize = 1000;
   const all: T[] = [];
@@ -125,17 +38,10 @@ async function fetchAllPages<T>(
   return { data: all, error: null };
 }
 
-// Supabase caps one request at 1,000 rows, so read app-install events in
-// pages until a short page comes back. The table is small (installs are
-// rare; opens are throttled to one per person per day), but this keeps
-// the counts right as it grows instead of silently stopping at 1,000.
-async function fetchAppEvents(
-  eventType: AppEventRow["event_type"],
-  sinceIso: string | null
-): Promise<AppEventRow[] | null> {
+async function fetchAppEvents(eventType: AppRow["event_type"], sinceIso: string | null): Promise<AppRow[] | null> {
   if (!supabase) return null;
   const pageSize = 1000;
-  const all: AppEventRow[] = [];
+  const all: AppRow[] = [];
   for (let from = 0; from < 100_000; from += pageSize) {
     let query = supabase
       .from("app_install_events")
@@ -146,352 +52,311 @@ async function fetchAppEvents(
     if (sinceIso) query = query.gte("created_at", sinceIso);
     const { data, error } = await query;
     if (error) return null;
-    all.push(...(data as AppEventRow[]));
+    all.push(...(data as AppRow[]));
     if (!data || data.length < pageSize) break;
   }
   return all;
 }
 
+interface Raw { views: ViewRow[]; consultations: ConsultRow[]; payments: PayRow[]; flow: FlowRow[]; installs: AppRow[] | null; opens: AppRow[] | null; sinceKey: string }
+
+const pill = "min-h-[44px] rounded-full border px-4 text-[16px] font-semibold transition-colors";
+const dateInput = "min-h-[44px] rounded-xl border border-[#1f3b3c] bg-[#0f2021] px-3 text-[16px] text-[#eaf6f4] outline-none focus:border-[#2dd4bf] [color-scheme:dark]";
+
 export default function AdminMetrics() {
-  const [appInstalls, setAppInstalls] = useState<AppEventRow[] | null>(null);
-  const [appOpens, setAppOpens] = useState<AppEventRow[] | null>(null);
-  const [views, setViews] = useState<PageViewRow[] | null>(null);
-  const [allTimeViews, setAllTimeViews] = useState<number | null>(null);
-  const [consultations, setConsultations] = useState<ConsultationRow[] | null>(null);
-  const [payments, setPayments] = useState<PaymentRow[] | null>(null);
-  const [patientFlow, setPatientFlow] = useState<PatientFlowRow[] | null>(null);
+  const [raw, setRaw] = useState<Raw | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [preset, setPreset] = useState<PresetKey>("30d");
+  const [now, setNow] = useState<Date>(() => new Date());
+  const [customOpen, setCustomOpen] = useState(false);
+  const today = dayKey(now);
+  const [from, setFrom] = useState(addDays(today, -13));
+  const [to, setTo] = useState(today);
+  const [applied, setApplied] = useState<{ from: string; to: string } | null>(null);
+  const [customError, setCustomError] = useState<string | null>(null);
+  const [sheet, setSheet] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const period = useMemo(() => makePeriod(preset, now, applied ?? undefined) ?? makePeriod("30d", now)!, [preset, now, applied]);
+  const prevPeriod = useMemo(() => previousPeriod(period), [period]);
+  // Read back far enough for the comparison period, and never less than 30 days (the page-interest box).
+  const needSince = useMemo(() => {
+    const a = prevPeriod.startKey;
+    const b = addDays(dayKey(now), -30);
+    return a < b ? a : b;
+  }, [prevPeriod, now]);
+
+  const load = useCallback(async (sinceKey: string) => {
     if (!supabase) return;
-    const since30d = windowStart(30).toISOString();
-
+    setLoading(true);
+    setLoadError(null);
     const client = supabase;
-
-    // Every list below is read in pages (see fetchAllPages) so a busy
-    // month can't silently stop at 1,000 rows.
-    const [viewsRes, consultRes, paymentsRes, patientFlowRes, allTimeRes] = await Promise.all([
-      fetchAllPages<PageViewRow>((from, to) =>
-        client
-          .from("site_page_views")
-          .select("path, referrer_host, visitor_id, created_at")
-          .gte("created_at", since30d)
-          .order("created_at", { ascending: false })
-          .range(from, to)
-      ),
-      fetchAllPages<ConsultationRow>((from, to) =>
-        client
-          .from("consultations")
-          .select("status, created_at")
-          .gte("created_at", since30d)
-          .order("created_at", { ascending: false })
-          .range(from, to)
-      ),
-      fetchAllPages<PaymentRow>((from, to) =>
-        client
-          .from("payments")
-          .select("status, amount, refunded_amount, created_at")
-          .gte("created_at", since30d)
-          .order("created_at", { ascending: false })
-          .range(from, to)
-      ),
-      fetchAllPages<PatientFlowRow>((from, to) =>
-        client.rpc("admin_patient_flow_rows").order("created_at", { ascending: false }).range(from, to)
-      ),
-      // Exact all-time total: a count, not a row download.
-      client.from("site_page_views").select("*", { count: "exact", head: true }),
+    const sinceIso = new Date(dayStartMs(sinceKey)).toISOString();
+    const [viewsRes, consultRes, paymentsRes, flowRes] = await Promise.all([
+      fetchAllPages<ViewRow>((f, t) => client.from("site_page_views").select("path, referrer_host, visitor_id, created_at").gte("created_at", sinceIso).order("created_at", { ascending: false }).range(f, t)),
+      fetchAllPages<ConsultRow>((f, t) => client.from("consultations").select("status, created_at").gte("created_at", sinceIso).order("created_at", { ascending: false }).range(f, t)),
+      fetchAllPages<PayRow>((f, t) => client.from("payments").select("status, amount, refunded_amount, created_at").gte("created_at", sinceIso).order("created_at", { ascending: false }).range(f, t)),
+      fetchAllPages<FlowRow>((f, t) => client.rpc("admin_patient_flow_rows").order("created_at", { ascending: false }).range(f, t)),
     ]);
-
-    if (viewsRes.error) return setLoadError(viewsRes.error);
-    if (consultRes.error) return setLoadError(consultRes.error);
-    if (paymentsRes.error) return setLoadError(paymentsRes.error);
-    if (patientFlowRes.error) return setLoadError(patientFlowRes.error);
-
-    setViews(viewsRes.data as PageViewRow[]);
-    setAllTimeViews(allTimeRes.error ? null : allTimeRes.count ?? null);
-    setConsultations(consultRes.data as ConsultationRow[]);
-    setPayments(paymentsRes.data as PaymentRow[]);
-    setPatientFlow(patientFlowRes.data as PatientFlowRow[]);
-
-    // Installed-app events: separate and fail-soft (see AppEventRow).
-    const [installsRes, opensRes] = await Promise.all([
-      fetchAppEvents("installed", null),
-      fetchAppEvents("app_opened", since30d),
-    ]);
-    if (installsRes && opensRes) {
-      setAppInstalls(installsRes);
-      setAppOpens(opensRes);
-    }
+    const err = viewsRes.error || consultRes.error || paymentsRes.error || flowRes.error;
+    if (err) { setLoadError(err); setLoading(false); return; }
+    const [installs, opens] = await Promise.all([fetchAppEvents("installed", null), fetchAppEvents("app_opened", sinceIso)]);
+    setRaw({
+      views: viewsRes.data as ViewRow[], consultations: consultRes.data as ConsultRow[], payments: paymentsRes.data as PayRow[],
+      flow: flowRes.data as FlowRow[], installs, opens: installs && opens ? opens : null, sinceKey,
+    });
+    setLoading(false);
   }, []);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    if (loading) return;
+    if (!raw || needSince < raw.sinceKey) void load(needSince);
+  }, [needSince, raw, loading, load]);
 
-  const stats = useMemo(() => {
-    if (!views || !consultations || !payments || !patientFlow) return null;
+  const stats = useMemo(() => (raw ? aggregate(period, raw) : null), [raw, period]);
+  const prev = useMemo(() => (raw ? aggregate(prevPeriod, raw) : null), [raw, prevPeriod]);
+  const app = useMemo(() => (raw && raw.installs && raw.opens ? appAggregate(period, raw.installs, raw.opens) : null), [raw, period]);
+  const totalFamilies = useMemo(() => (raw ? new Set(raw.flow.map((f) => f.account_id)).size : null), [raw]);
+  const totalPatients = raw ? raw.flow.length : null;
 
-    return WINDOWS.map((w) => {
-      const start = windowStart(w.days);
-      const windowViews = views.filter((v) => new Date(v.created_at) >= start);
-      const windowConsultations = consultations.filter((c) => new Date(c.created_at) >= start);
-      const windowPayments = payments.filter((p) => new Date(p.created_at) >= start);
-      const windowFlow = patientFlow.filter((f) => new Date(f.created_at) >= start);
+  function choose(k: PresetKey) {
+    setNow(new Date());
+    if (k === "custom") { setCustomOpen((o) => !o); return; }
+    setCustomOpen(false);
+    setPreset(k);
+  }
+  function applyCustom() {
+    const p = makePeriod("custom", new Date(), { from, to });
+    if (!p) {
+      setCustomError(`Pick two dates, the last one no later than today, up to ${MAX_CUSTOM_DAYS} days apart.`);
+      return;
+    }
+    setCustomError(null);
+    setNow(new Date());
+    setApplied({ from: p.startKey, to: p.endKey });
+    setPreset("custom");
+  }
 
-      const uniqueVisitors = new Set(windowViews.map((v) => v.visitor_id)).size;
-      const completed = windowConsultations.filter((c) => c.status === "completed").length;
-      const succeededPayments = windowPayments.filter((p) => p.status === "succeeded");
-      const revenue = succeededPayments.reduce((sum, p) => sum + p.amount - (p.refunded_amount ?? 0), 0);
-      const refunded = succeededPayments.reduce((sum, p) => sum + (p.refunded_amount ?? 0), 0);
-      // Only the "self" row marks a family's own registration moment —
-      // an added spouse/child/parent isn't a new family, just a new
-      // patient under an existing one.
-      const newFamilies = windowFlow.filter((f) => f.relationship === "self").length;
-      const newPatients = windowFlow.length;
+  const pl = period.days === 1 ? "yesterday" : `previous ${period.days} days`;
+  const input: ExportInput | null = stats && prev ? { stats, prev, app, totalFamilies, totalPatients, generatedAt: new Date() } : null;
 
-      return {
-        key: w.key,
-        label: w.label,
-        pageViews: windowViews.length,
-        uniqueVisitors,
-        bookingsStarted: windowConsultations.length,
-        completed,
-        revenue,
-        refunded,
-        newFamilies,
-        newPatients,
-      };
-    });
-  }, [views, consultations, payments, patientFlow]);
-
-  // Installed-app numbers. A person is a distinct visitor_id; the same
-  // person installing twice, or opening the app on many days, counts once
-  // per window.
-  const appStats = useMemo(() => {
-    if (!appInstalls || !appOpens) return null;
-    const windows = WINDOWS.map((w) => {
-      const start = windowStart(w.days);
-      const installs = new Set(
-        appInstalls.filter((e) => new Date(e.created_at) >= start).map((e) => e.visitor_id)
-      ).size;
-      const active = new Set(
-        appOpens.filter((e) => new Date(e.created_at) >= start).map((e) => e.visitor_id)
-      ).size;
-      return { key: w.key, label: w.label, installs, active };
-    });
-    const installsAllTime = new Set(appInstalls.map((e) => e.visitor_id)).size;
-    const byPlatform = (Object.keys(PLATFORM_LABELS) as AppEventRow["platform"][])
-      .map((p) => ({
-        platform: p,
-        label: PLATFORM_LABELS[p],
-        active: new Set(appOpens.filter((e) => e.platform === p).map((e) => e.visitor_id)).size,
-        installs: new Set(appInstalls.filter((e) => e.platform === p).map((e) => e.visitor_id)).size,
-      }))
-      .filter((r) => r.active > 0 || r.installs > 0);
-    return { windows, installsAllTime, byPlatform };
-  }, [appInstalls, appOpens]);
-
-  const totalFamilies = useMemo(
-    () => (patientFlow ? new Set(patientFlow.map((f) => f.account_id)).size : null),
-    [patientFlow]
-  );
-  const totalPatients = patientFlow ? patientFlow.length : null;
-
-  const topPages = useMemo(() => (views ? topCounts(views.map((v) => v.path), 6) : []), [views]);
-  const topReferrers = useMemo(
-    () => (views ? topCounts(views.map((v) => v.referrer_host), 6) : []),
-    [views]
-  );
+  async function doExport(kind: "csv" | "png" | "pdf") {
+    if (!input) return;
+    setBusy(kind);
+    setToast(null);
+    try {
+      const stem = fileStem(input.stats);
+      if (kind === "csv") {
+        downloadBlob(new Blob([buildCsv(input)], { type: "text/csv;charset=utf-8" }), `${stem}.csv`);
+        setToast("CSV downloaded.");
+      } else if (kind === "pdf") {
+        const bytes = await renderPartnerPdf(input);
+        downloadBlob(new Blob([bytes as BlobPart], { type: "application/pdf" }), `family-medic-partner-report-${input.stats.period.startKey}-to-${input.stats.period.endKey}.pdf`);
+        setToast("Partner report downloaded.");
+      } else {
+        const blob = await renderPng(input);
+        const file = new File([blob], `${stem}.png`, { type: "image/png" });
+        const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+        if (nav.canShare && nav.canShare({ files: [file] })) {
+          try { await nav.share({ files: [file], title: "Family Medic metrics" }); setToast("Shared."); }
+          catch (e) { if ((e as Error).name !== "AbortError") { downloadBlob(blob, `${stem}.png`); setToast("Image downloaded."); } }
+        } else {
+          downloadBlob(blob, `${stem}.png`);
+          setToast("Image downloaded.");
+        }
+      }
+      setSheet(false);
+    } catch {
+      setToast("That export did not work. Please try again.");
+    } finally {
+      setBusy(null);
+    }
+  }
 
   return (
     <AdminGuard title="Business metrics">
       {() => (
-        <div>
-          <PageHeader
-            title="Business metrics"
-            subtitle="Site traffic plus a booking and revenue snapshot, over the last 30 days."
-          />
-          <div className="mx-auto max-w-4xl space-y-8 px-4 py-10 sm:px-6">
-            <Link href="/admin" className="text-sm font-medium text-teal-700 underline underline-offset-2">
+        <div className="min-h-screen bg-[#0e1b1c] text-[#eaf6f4]" data-testid="metrics-dark">
+          <div className="mx-auto max-w-6xl px-4 py-8 sm:px-8 sm:py-10">
+            <Link href="/admin" className="inline-flex min-h-[44px] items-center text-[16px] font-semibold text-[#2dd4bf] underline underline-offset-4">
               ← Back to admin
             </Link>
 
-            {loadError && <p className="text-sm text-red-700">{loadError}</p>}
-
-            {!stats ? (
-              <p className="text-sm text-ink-500">Loading…</p>
-            ) : (
-              <>
-                <section className="grid gap-4 sm:grid-cols-2">
-                  <div className="rounded-3xl border border-[#d7e7e2] bg-white p-5 shadow-[0_10px_30px_-22px_rgba(7,41,39,0.35)]">
-                    <div className="text-xs font-semibold uppercase tracking-wide text-ink-500">
-                      Families registered (all time)
-                    </div>
-                    <div className="mt-2 text-3xl font-bold text-ink-900">{totalFamilies}</div>
-                    <p className="mt-1 text-xs text-ink-500">
-                      Distinct accounts — one account can book for several people.
-                    </p>
-                  </div>
-                  <div className="rounded-3xl border border-[#d7e7e2] bg-white p-5 shadow-[0_10px_30px_-22px_rgba(7,41,39,0.35)]">
-                    <div className="text-xs font-semibold uppercase tracking-wide text-ink-500">
-                      Patients registered (all time)
-                    </div>
-                    <div className="mt-2 text-3xl font-bold text-ink-900">{totalPatients}</div>
-                    <p className="mt-1 text-xs text-ink-500">
-                      Every individual person who can receive care — the account holder plus every
-                      family member they&rsquo;ve added. Doctor and admin accounts are excluded.
-                    </p>
-                  </div>
-                </section>
-
-                {allTimeViews !== null && (
-                  <p className="text-sm text-ink-500">
-                    All-time page views since tracking began:{" "}
-                    <span className="font-semibold text-ink-900">{allTimeViews.toLocaleString()}</span>
-                  </p>
-                )}
-
-                <section className="grid gap-4 sm:grid-cols-3">
-                  {stats.map((s) => (
-                    <div key={s.key} className="rounded-3xl border border-[#d7e7e2] bg-white p-5 shadow-[0_10px_30px_-22px_rgba(7,41,39,0.35)]">
-                      <div className="text-xs font-semibold uppercase tracking-wide text-ink-500">{s.label}</div>
-                      <dl className="mt-3 space-y-2 text-sm">
-                        <div className="flex justify-between">
-                          <dt className="text-ink-500">Page views</dt>
-                          <dd className="font-semibold text-ink-900">{s.pageViews}</dd>
-                        </div>
-                        <div className="flex justify-between">
-                          <dt className="text-ink-500">Unique visitors</dt>
-                          <dd className="font-semibold text-ink-900">{s.uniqueVisitors}</dd>
-                        </div>
-                        <div className="flex justify-between">
-                          <dt className="text-ink-500">New families</dt>
-                          <dd className="font-semibold text-ink-900">{s.newFamilies}</dd>
-                        </div>
-                        <div className="flex justify-between">
-                          <dt className="text-ink-500">New patients</dt>
-                          <dd className="font-semibold text-ink-900">{s.newPatients}</dd>
-                        </div>
-                        <div className="flex justify-between">
-                          <dt className="text-ink-500">Bookings started</dt>
-                          <dd className="font-semibold text-ink-900">{s.bookingsStarted}</dd>
-                        </div>
-                        <div className="flex justify-between">
-                          <dt className="text-ink-500">Completed</dt>
-                          <dd className="font-semibold text-ink-900">{s.completed}</dd>
-                        </div>
-                        <div className="flex justify-between border-t border-slate-100 pt-2">
-                          <dt className="text-ink-500">Revenue collected</dt>
-                          <dd className="font-semibold text-teal-700">PKR {s.revenue.toLocaleString()}</dd>
-                        </div>
-                        {s.refunded > 0 && (
-                          <div className="flex justify-between">
-                            <dt className="text-ink-500">Refunded</dt>
-                            <dd className="font-medium text-red-600">PKR {s.refunded.toLocaleString()}</dd>
-                          </div>
-                        )}
-                      </dl>
-                    </div>
-                  ))}
-                </section>
-
-                {appStats && (
-                  <section className="rounded-3xl border border-[#d7e7e2] bg-white p-5 shadow-[0_10px_30px_-22px_rgba(7,41,39,0.35)]">
-                    <h2 className="text-sm font-semibold text-ink-900">Installed app (home-screen app)</h2>
-                    <div className="mt-3 grid gap-4 sm:grid-cols-3">
-                      {appStats.windows.map((w) => (
-                        <div key={w.key}>
-                          <div className="text-xs font-semibold uppercase tracking-wide text-ink-500">{w.label}</div>
-                          <dl className="mt-2 space-y-1.5 text-sm">
-                            <div className="flex justify-between">
-                              <dt className="text-ink-500">New installs detected</dt>
-                              <dd className="font-semibold text-ink-900">{w.installs}</dd>
-                            </div>
-                            <div className="flex justify-between">
-                              <dt className="text-ink-500">People using the app</dt>
-                              <dd className="font-semibold text-ink-900">{w.active}</dd>
-                            </div>
-                          </dl>
-                        </div>
-                      ))}
-                    </div>
-                    <div className="mt-4 flex justify-between border-t border-slate-100 pt-3 text-sm">
-                      <span className="text-ink-500">Installs detected (all time)</span>
-                      <span className="font-semibold text-teal-700">{appStats.installsAllTime}</span>
-                    </div>
-                    {appStats.byPlatform.length > 0 && (
-                      <div className="mt-3 text-sm">
-                        <div className="text-xs font-semibold uppercase tracking-wide text-ink-500">
-                          By device (people using the app, 30 days)
-                        </div>
-                        <ul className="mt-2 space-y-1">
-                          {appStats.byPlatform.map((r) => (
-                            <li key={r.platform} className="flex justify-between">
-                              <span className="text-ink-700">{r.label}</span>
-                              <span className="font-medium text-ink-900">{r.active}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    <p className="mt-4 text-xs text-ink-500">
-                      &ldquo;New installs detected&rdquo; counts the browser&rsquo;s own install signal, which Android
-                      and desktop Chrome/Edge send but iPhones never do, so iPhone installs show up only under
-                      &ldquo;People using the app&rdquo; (someone who opened it from their home screen). That count
-                      also includes people who installed before this tracking began, from their next open. Uninstalls
-                      can&rsquo;t be detected, and a person who clears their browser storage or uses two devices is
-                      counted more than once. Counting starts the day this was switched on.
-                    </p>
-                  </section>
-                )}
-
-                <section className="grid gap-4 sm:grid-cols-2">
-                  <div className="rounded-3xl border border-[#d7e7e2] bg-white p-5 shadow-[0_10px_30px_-22px_rgba(7,41,39,0.35)]">
-                    <h2 className="text-sm font-semibold text-ink-900">Top pages (30 days)</h2>
-                    {topPages.length === 0 ? (
-                      <p className="mt-2 text-sm text-ink-500">No page views recorded yet.</p>
-                    ) : (
-                      <ul className="mt-3 space-y-1.5 text-sm">
-                        {topPages.map((p) => (
-                          <li key={p.key} className="flex justify-between">
-                            <span className="text-ink-700">{p.key}</span>
-                            <span className="font-medium text-ink-900">{p.count}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                  <div className="rounded-3xl border border-[#d7e7e2] bg-white p-5 shadow-[0_10px_30px_-22px_rgba(7,41,39,0.35)]">
-                    <h2 className="text-sm font-semibold text-ink-900">Where visitors come from (30 days)</h2>
-                    {topReferrers.length === 0 ? (
-                      <p className="mt-2 text-sm text-ink-500">No page views recorded yet.</p>
-                    ) : (
-                      <ul className="mt-3 space-y-1.5 text-sm">
-                        {topReferrers.map((r) => (
-                          <li key={r.key} className="flex justify-between">
-                            <span className="text-ink-700">{r.key}</span>
-                            <span className="font-medium text-ink-900">{r.count}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                </section>
-
-                {views && <AdminPageInterest views={views} />}
-
-                <AdminDoctorViews />
-
-                <p className="text-xs text-ink-500">
-                  Traffic is counted only on the public site (home, marketing pages, and the start of booking/
-                  registration) — never inside a signed-in patient or doctor dashboard. It's a first-party count with
-                  no third-party analytics service and no IP address stored, so treat it as directionally accurate
-                  rather than exact (a visitor who clears their browser storage, or uses more than one device, will
-                  be counted more than once).
+            <header className="mt-2 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+              <div>
+                <div className="text-[14px] font-extrabold uppercase tracking-[0.18em] text-[#2dd4bf]">Family Medic · Admin</div>
+                <h1 className="mt-1 text-[40px] font-extrabold leading-none sm:text-[46px]">Metrics</h1>
+                <p className="mt-3 max-w-xl text-[17px] leading-snug text-[#9db9b5]">
+                  Site traffic, bookings and revenue · anonymous counts · <span className="font-bold text-[#eaf6f4]">{rangeText(period)}</span>
                 </p>
-              </>
+              </div>
+              <div className="flex flex-col gap-3 lg:items-end">
+                <div className="flex flex-wrap gap-2 lg:flex-nowrap" role="group" aria-label="Period">
+                  {PRESETS.map((p) => {
+                    const active = p.key === preset || (p.key === "custom" && customOpen);
+                    return (
+                      <button key={p.key} type="button" aria-pressed={active} onClick={() => choose(p.key)}
+                        className={`${pill} ${active ? "border-[#2dd4bf] bg-[#2dd4bf] text-[#062a27]" : "border-[#1f3b3c] bg-[#132527] text-[#eaf6f4] hover:border-[#2dd4bf]"}`}>
+                        {p.key === "custom" ? (preset === "custom" ? "Custom ✓" : "Custom…") : p.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="hidden gap-2 sm:flex">
+                  <button type="button" disabled={!input || !!busy} onClick={() => doExport("csv")} className={`${pill} border-[#1f3b3c] bg-[#132527] text-[#eaf6f4] hover:border-[#2dd4bf] disabled:opacity-50`}>CSV</button>
+                  <button type="button" disabled={!input || !!busy} onClick={() => doExport("png")} className={`${pill} border-[#1f3b3c] bg-[#132527] text-[#eaf6f4] hover:border-[#2dd4bf] disabled:opacity-50`}>{busy === "png" ? "Preparing…" : "Image"}</button>
+                  <button type="button" disabled={!input || !!busy} onClick={() => doExport("pdf")} className={`${pill} border-[#2dd4bf] bg-[#2dd4bf] text-[#062a27] hover:bg-[#5eead4] disabled:opacity-50`}>{busy === "pdf" ? "Preparing…" : "Partner report (PDF)"}</button>
+                </div>
+              </div>
+            </header>
+
+            {customOpen && (
+              <div className="mt-4 flex flex-wrap items-end gap-3 rounded-2xl border border-[#1f3b3c] bg-[#132527] p-4" data-testid="custom-range">
+                <label className="text-[15px] text-[#9db9b5]">From
+                  <input type="date" value={from} max={today} onChange={(e) => setFrom(e.target.value)} className={`${dateInput} mt-1 block`} aria-label="From date" />
+                </label>
+                <label className="text-[15px] text-[#9db9b5]">To
+                  <input type="date" value={to} max={today} onChange={(e) => setTo(e.target.value)} className={`${dateInput} mt-1 block`} aria-label="To date" />
+                </label>
+                <button type="button" onClick={applyCustom} className={`${pill} border-[#2dd4bf] bg-[#2dd4bf] text-[#062a27]`}>Show these dates</button>
+                {customError && <p className="basis-full text-[15px] text-[#fca5a5]" role="alert">{customError}</p>}
+                <p className="basis-full text-[14px] text-[#9db9b5]">Up to {MAX_CUSTOM_DAYS} days. Days are counted in Pakistan time.</p>
+              </div>
+            )}
+
+            <div className="mt-3 sm:hidden">
+              <button type="button" disabled={!input} onClick={() => setSheet(true)} className="min-h-[52px] w-full rounded-2xl border border-[#2dd4bf] text-[17px] font-bold text-[#2dd4bf] disabled:opacity-50">
+                ⬇ Export…
+              </button>
+            </div>
+
+            {toast && <p className="mt-3 text-[15px] font-semibold text-[#2dd4bf]" role="status">{toast}</p>}
+            {loadError && <p className="mt-4 text-[16px] text-[#fca5a5]" role="alert">{loadError}</p>}
+
+            {!stats || !prev ? (
+              <p className="mt-10 text-[17px] text-[#9db9b5]">{loading || !loadError ? "Loading…" : ""}</p>
+            ) : (
+              <div className="mt-6 space-y-5">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-6">
+                  <Tile value={stats.uniqueVisitors.toLocaleString("en-US")} label="unique visitors" note={deltaText(stats.uniqueVisitors, prev.uniqueVisitors, pl)} />
+                  <Tile value={stats.pageViews.toLocaleString("en-US")} label="page views" note={deltaText(stats.pageViews, prev.pageViews, pl)} />
+                  <Tile value={String(stats.newFamilies)} label="new families" note={totalFamilies !== null ? `${totalFamilies.toLocaleString("en-US")} in total` : undefined} />
+                  <Tile value={String(stats.bookingsStarted)} label="bookings started" note={`${stats.completed} completed (${ratioText(stats.completed, stats.bookingsStarted)})`} />
+                  <Tile value={compactPkr(stats.revenue)} label="revenue collected" note="after refunds" />
+                  <Tile value={compactPkr(stats.refunded)} label="refunded" note={`${stats.refundCount} refund${stats.refundCount === 1 ? "" : "s"}`} />
+                </div>
+
+                <div className="grid gap-5 lg:grid-cols-[1.6fr_1fr]">
+                  <Card title="Visitors per day" sub={`Unique visitors, ${period.label}`}>
+                    <LineChart values={stats.series.map((d) => d.visitors)} labels={stats.series.map((d) => shortDate(d.day))}
+                      peakIndex={stats.peakVisitors ? stats.series.findIndex((d) => d.day === stats.peakVisitors!.day) : -1} />
+                  </Card>
+                  <Card title="Where visitors come from" sub={`Each visitor counted once, ${period.label}`}>
+                    <BarList rows={stats.sources.map((s) => ({ label: s.name, value: s.visitors }))} />
+                  </Card>
+                </div>
+
+                <div className="grid gap-5 lg:grid-cols-[1.6fr_1fr]">
+                  <Card title="Revenue per day" sub={`PKR collected after refunds, ${period.label}`}
+                    right={stats.bestRevenue ? `Best day: ${compactPkr(stats.bestRevenue.revenue).replace("PKR ", "")}` : undefined}>
+                    <BarChart values={stats.series.map((d) => d.revenue)} labels={stats.series.map((d) => shortDate(d.day))}
+                      bestIndex={stats.bestRevenue ? stats.series.findIndex((d) => d.day === stats.bestRevenue!.day) : -1}
+                      fmt={(n) => compactPkr(n).replace("PKR ", "")} />
+                  </Card>
+                  <Card title="From visit to consultation" sub="Visitors, bookings started, consultations completed">
+                    <BarList rows={[
+                      { label: "Visitors", value: stats.uniqueVisitors },
+                      { label: "Started a booking", value: stats.bookingsStarted },
+                      { label: "Completed a consultation", value: stats.completed },
+                    ]} />
+                    <p className="mt-4 text-[15px] leading-snug text-[#9db9b5]">
+                      {ratioText(stats.bookingsStarted, stats.uniqueVisitors)} of visitors started a booking; {ratioText(stats.completed, stats.bookingsStarted)} of those completed.
+                    </p>
+                  </Card>
+                </div>
+
+                <div className="grid gap-5 lg:grid-cols-3">
+                  <Card title="Top pages" sub={period.label}>
+                    <BarList rows={stats.topPages.map((p) => ({ label: p.path, value: p.views }))} empty="No page views recorded yet." />
+                  </Card>
+                  <Card title="Installed app" sub="People using the app, by phone type">
+                    {app ? (
+                      <>
+                        <BarList rows={app.byPlatform.map((r) => ({ label: r.label, value: r.people }))} empty="Nobody opened the installed app in this period." />
+                        <p className="mt-4 text-[15px] leading-snug text-[#9db9b5]">
+                          {app.installsAllTime} installs detected in total · {app.activeInPeriod} {app.activeInPeriod === 1 ? "person" : "people"} opened the app in this period.
+                        </p>
+                        <details className="mt-3 text-[14px] leading-snug text-[#9db9b5]">
+                          <summary className="cursor-pointer font-semibold text-[#2dd4bf]">What these numbers miss</summary>
+                          <p className="mt-2">
+                            Android and desktop Chrome or Edge report an install; iPhones never do, so iPhone users show up only when they open the app from their home screen.
+                            Uninstalls cannot be seen, and someone who clears their browser or uses two devices is counted twice. Counting started the day tracking was switched on.
+                          </p>
+                        </details>
+                      </>
+                    ) : (
+                      <p className="text-[16px] text-[#9db9b5]">Install tracking is not switched on yet.</p>
+                    )}
+                  </Card>
+                  <Card title="People registered" sub="All time">
+                    <div className="space-y-4">
+                      <div className="rounded-2xl border border-[#1f3b3c] bg-[#0f2021] p-4">
+                        <div className="text-[40px] font-extrabold leading-none text-[#2dd4bf]">{totalFamilies?.toLocaleString("en-US") ?? "–"}</div>
+                        <div className="mt-1 text-[17px]">families</div>
+                      </div>
+                      <div className="rounded-2xl border border-[#1f3b3c] bg-[#0f2021] p-4">
+                        <div className="text-[40px] font-extrabold leading-none text-[#2dd4bf]">{totalPatients?.toLocaleString("en-US") ?? "–"}</div>
+                        <div className="mt-1 text-[17px]">patients (family members)</div>
+                      </div>
+                    </div>
+                  </Card>
+                </div>
+
+                <section className="rounded-3xl bg-[#f2f8f6] p-4 text-ink-900 sm:p-6" aria-label="Doctor views and page interest">
+                  <h2 className="text-[19px] font-extrabold">Doctor views and page interest</h2>
+                  <p className="mt-1 text-[15px] text-ink-500">Admin only. These two boxes keep their own period buttons and Excel downloads.</p>
+                  <div className="mt-4 space-y-6">
+                    {raw && <AdminPageInterest views={raw.views.filter((v) => dayKey(v.created_at) >= addDays(dayKey(now), -29))} />}
+                    <AdminDoctorViews />
+                  </div>
+                </section>
+
+                <p className="pb-6 text-[14px] leading-relaxed text-[#9db9b5]">
+                  Anonymous, aggregated counts. A &ldquo;visitor&rdquo; is a device or browser, not a named person. No names, phone numbers or exact locations.
+                  Traffic is counted only on the public site (never inside a signed-in dashboard), with no third-party analytics and no IP address stored, so treat it as
+                  directionally accurate. Revenue and patient counts are for admin only and are left out of the partner report. Days run midnight to midnight in Pakistan time;
+                  the comparison is with {longDate(prevPeriod.startKey)} to {longDate(prevPeriod.endKey)}.
+                </p>
+              </div>
             )}
           </div>
+
+          {sheet && (
+            <div className="fixed inset-0 z-50 flex items-end sm:hidden" role="dialog" aria-modal="true" aria-label="Export this page" onKeyDown={(e) => e.key === "Escape" && setSheet(false)}>
+              <button type="button" aria-label="Close" className="absolute inset-0 bg-black/60" onClick={() => setSheet(false)} />
+              <div className="relative w-full rounded-t-3xl border border-[#1f3b3c] bg-[#132527] p-5 pb-8">
+                <div className="mx-auto mb-4 h-1.5 w-12 rounded-full bg-[#35504f]" />
+                <h2 className="text-[22px] font-extrabold">Export this page</h2>
+                <div className="mt-4 space-y-3">
+                  <button type="button" disabled={!!busy} onClick={() => doExport("pdf")} className="flex min-h-[72px] w-full items-center gap-4 rounded-2xl bg-[#2dd4bf] p-4 text-left text-[#062a27] disabled:opacity-60">
+                    <span className="text-[28px]" aria-hidden="true">📄</span>
+                    <span><span className="block text-[18px] font-extrabold">{busy === "pdf" ? "Preparing…" : "Partner report (PDF)"}</span><span className="block text-[15px]">Traffic and growth only. No revenue, no patient counts.</span></span>
+                  </button>
+                  <button type="button" disabled={!!busy} onClick={() => doExport("png")} className="flex min-h-[72px] w-full items-center gap-4 rounded-2xl border border-[#1f3b3c] bg-[#0f2021] p-4 text-left disabled:opacity-60">
+                    <span className="text-[28px]" aria-hidden="true">🖼</span>
+                    <span><span className="block text-[18px] font-extrabold">{busy === "png" ? "Preparing…" : "Save as image"}</span><span className="block text-[15px] text-[#9db9b5]">Whole page, ready to send on WhatsApp</span></span>
+                  </button>
+                  <button type="button" disabled={!!busy} onClick={() => doExport("csv")} className="flex min-h-[72px] w-full items-center gap-4 rounded-2xl border border-[#1f3b3c] bg-[#0f2021] p-4 text-left disabled:opacity-60">
+                    <span className="text-[28px]" aria-hidden="true">📊</span>
+                    <span><span className="block text-[18px] font-extrabold">Download CSV</span><span className="block text-[15px] text-[#9db9b5]">The numbers for {period.days} day{period.days === 1 ? "" : "s"}, opens in Excel</span></span>
+                  </button>
+                </div>
+                <button type="button" onClick={() => setSheet(false)} className="mt-4 min-h-[48px] w-full text-[16px] font-semibold text-[#9db9b5]">Cancel</button>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </AdminGuard>

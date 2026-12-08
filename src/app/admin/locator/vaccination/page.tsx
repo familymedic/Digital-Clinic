@@ -25,6 +25,7 @@ const btnGhost = "rounded-full border border-[#cfe0da] bg-white px-4 py-2 text-s
 const DISTRICTS = [
   "Karachi Central", "Karachi East", "Karachi South", "Karachi West", "Karachi Malir", "Karachi Korangi", "Karachi Keamari",
   "Hyderabad", "Jamshoro", "Sukkur", "Khairpur", "Larkana",
+  "Lahore", "Islamabad", "Rawalpindi", "Faisalabad", "Multan", "Bahawalpur",
 ];
 
 type VType = "government" | "private" | "both";

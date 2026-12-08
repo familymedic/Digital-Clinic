@@ -40,7 +40,7 @@ const faqs = [
   },
   {
     q: "Which cities does the locator cover?",
-    a: "Karachi (including Bahria Town and DHA City), Hyderabad, Jamshoro, Sukkur, Khairpur and Larkana, with more of Pakistan to follow. If you are somewhere else, leave your city and a mobile number or email on the page and we will tell you when it reaches you.",
+    a: "Karachi (including Bahria Town and DHA City), Lahore, Islamabad and Rawalpindi, Faisalabad, Multan, Bahawalpur, Hyderabad, Jamshoro, Sukkur, Khairpur and Larkana, with more of Pakistan to follow. If you are somewhere else, leave your city and a mobile number or email on the page and we will tell you when it reaches you.",
   },
 ];
 

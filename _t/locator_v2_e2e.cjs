@@ -289,8 +289,8 @@ const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) fails++
   const rp = (path, body) => up.evaluate(async ([p, b]) => { const r = await fetch(p, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b) }); return { s: r.status, j: await r.json().catch(() => null) }; }, [path, body]);
   let r1 = await rp("/api/locator/apply", { kind: "bogus", name: "X", area: "Y", lat: 24.8, lng: 67, consent: true });
   ok(r1.s === 400 && r1.j.error === "bad_request", "apply rejects an unknown type");
-  r1 = await rp("/api/locator/apply", { kind: "clinic", name: "Noor Clinic", area: "Clifton", lat: 31.5, lng: 74.3, consent: true, ownerName: "A B", ownerPhone: "03001234567" });
-  ok(r1.j.error === "outside_pilot", "apply rejects a pin outside Karachi");
+  r1 = await rp("/api/locator/apply", { kind: "clinic", name: "Noor Clinic", area: "Clifton", lat: 34.0151, lng: 71.5249, consent: true, ownerName: "A B", ownerPhone: "03001234567" });
+  ok(r1.j.error === "outside_pilot", "apply rejects a pin outside every service city (Peshawar)");
   r1 = await rp("/api/locator/apply", { kind: "clinic", name: "Noor Clinic", area: "Clifton", lat: 24.8, lng: 67, consent: false, ownerName: "A B", ownerPhone: "03001234567" });
   ok(r1.j.error === "consent_required", "apply needs consent");
   r1 = await rp("/api/locator/apply", { kind: "clinic", name: "Noor Clinic", area: "Clifton", lat: 24.8, lng: 67, consent: true, ownerName: "A", ownerPhone: "1" });

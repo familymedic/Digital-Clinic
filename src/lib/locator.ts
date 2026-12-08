@@ -112,9 +112,15 @@ export const REGIONS: Region[] = [
   { city: "Sukkur", latMin: 27.62, latMax: 27.82, lngMin: 68.75, lngMax: 68.98, lat: 27.7052, lng: 68.8574 },
   { city: "Khairpur", latMin: 27.4, latMax: 27.62, lngMin: 68.65, lngMax: 68.9, lat: 27.5295, lng: 68.7592 },
   { city: "Larkana", latMin: 27.35, latMax: 27.68, lngMin: 68.05, lngMax: 68.35, lat: 27.557, lng: 68.2141 },
+  // Phase 2 (migration 0103). Islamabad and Rawalpindi are one region on purpose.
+  { city: "Lahore", latMin: 31.28, latMax: 31.72, lngMin: 74.05, lngMax: 74.6, lat: 31.5497, lng: 74.3436 },
+  { city: "Islamabad & Rawalpindi", latMin: 33.45, latMax: 33.82, lngMin: 72.82, lngMax: 73.3, lat: 33.6844, lng: 73.0479 },
+  { city: "Faisalabad", latMin: 31.3, latMax: 31.55, lngMin: 72.95, lngMax: 73.3, lat: 31.4187, lng: 73.0791 },
+  { city: "Multan", latMin: 30.05, latMax: 30.3, lngMin: 71.35, lngMax: 71.65, lat: 30.1978, lng: 71.4697 },
+  { city: "Bahawalpur", latMin: 29.3, latMax: 29.5, lngMin: 71.55, lngMax: 71.82, lat: 29.3956, lng: 71.6836 },
 ];
-// Display order for people ("Karachi, Hyderabad, Jamshoro, Sukkur, Khairpur and Larkana").
-export const SERVICE_CITIES: string[] = ["Karachi", "Hyderabad", "Jamshoro", "Sukkur", "Khairpur", "Larkana"].filter((c) => REGIONS.some((r) => r.city === c));
+// Display order for people ("Karachi, Hyderabad, ... and Bahawalpur").
+export const SERVICE_CITIES: string[] = ["Karachi", "Lahore", "Islamabad & Rawalpindi", "Faisalabad", "Multan", "Bahawalpur", "Hyderabad", "Jamshoro", "Sukkur", "Khairpur", "Larkana"].filter((c) => REGIONS.some((r) => r.city === c));
 // "Karachi", "Karachi and Hyderabad", "Karachi, Hyderabad and Sukkur"
 export const SERVICE_AREA_TEXT: string =
   SERVICE_CITIES.length <= 1 ? (SERVICE_CITIES[0] ?? "") : `${SERVICE_CITIES.slice(0, -1).join(", ")} and ${SERVICE_CITIES[SERVICE_CITIES.length - 1]}`;
@@ -194,8 +200,52 @@ export const LARKANA_AREAS: { name: string; lat: number; lng: number }[] = [
   { name: "Dokri", lat: 27.3733, lng: 68.0997 },
 ];
 
+// Phase 2 cities. Centres are approximate on purpose (the list says "near <area>"); check them on a
+// real map before relying on them, and add or move areas freely.
+export const LAHORE_AREAS: { name: string; lat: number; lng: number }[] = [
+  { name: "Lahore City / Mall Road", lat: 31.5497, lng: 74.3436 },
+  { name: "Gulberg", lat: 31.51, lng: 74.343 },
+  { name: "Model Town", lat: 31.482, lng: 74.322 },
+  { name: "Johar Town", lat: 31.4697, lng: 74.2728 },
+  { name: "DHA Lahore", lat: 31.4725, lng: 74.4075 },
+  { name: "Bahria Town Lahore", lat: 31.365, lng: 74.18 },
+  { name: "Shalimar / Baghbanpura", lat: 31.58, lng: 74.38 },
+];
+
+export const ISLAMABAD_AREAS: { name: string; lat: number; lng: number }[] = [
+  { name: "Islamabad (Blue Area)", lat: 33.7100, lng: 73.0500 },
+  { name: "F-6 / F-7", lat: 33.7255, lng: 73.0670 },
+  { name: "G-9 / G-10", lat: 33.690, lng: 73.015 },
+  { name: "I-8 / I-10", lat: 33.655, lng: 73.045 },
+  { name: "Rawalpindi Saddar", lat: 33.595, lng: 73.048 },
+  { name: "Satellite Town (Rawalpindi)", lat: 33.634, lng: 73.062 },
+  { name: "Bahria Town / DHA (Rawalpindi side)", lat: 33.525, lng: 73.12 },
+];
+
+export const FAISALABAD_AREAS: { name: string; lat: number; lng: number }[] = [
+  { name: "Faisalabad City / Clock Tower", lat: 31.4187, lng: 73.0791 },
+  { name: "D Ground", lat: 31.4310, lng: 73.0970 },
+  { name: "Madina Town", lat: 31.4300, lng: 73.0600 },
+];
+
+export const MULTAN_AREAS: { name: string; lat: number; lng: number }[] = [
+  { name: "Multan City", lat: 30.1978, lng: 71.4697 },
+  { name: "Multan Cantt", lat: 30.1900, lng: 71.4500 },
+  { name: "Bosan Road", lat: 30.2400, lng: 71.5000 },
+];
+
+export const BAHAWALPUR_AREAS: { name: string; lat: number; lng: number }[] = [
+  { name: "Bahawalpur City", lat: 29.3956, lng: 71.6836 },
+  { name: "Model Town A", lat: 29.3900, lng: 71.7000 },
+];
+
 export const AREA_GROUPS: { city: string; areas: { name: string; lat: number; lng: number }[] }[] = [
   { city: "Karachi", areas: KARACHI_AREAS },
+  { city: "Lahore", areas: LAHORE_AREAS },
+  { city: "Islamabad & Rawalpindi", areas: ISLAMABAD_AREAS },
+  { city: "Faisalabad", areas: FAISALABAD_AREAS },
+  { city: "Multan", areas: MULTAN_AREAS },
+  { city: "Bahawalpur", areas: BAHAWALPUR_AREAS },
   { city: "Hyderabad", areas: HYDERABAD_AREAS },
   { city: "Jamshoro", areas: JAMSHORO_AREAS },
   { city: "Sukkur", areas: SUKKUR_AREAS },
