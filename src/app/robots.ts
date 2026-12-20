@@ -13,7 +13,10 @@ export default function robots(): MetadataRoute.Robots {
     rules: [
       {
         userAgent: "*",
-        allow: "/",
+        // /admin/login is deliberately crawlable: it carries a noindex header (next.config.ts), and Google can only
+        // see that header if it is allowed to fetch the page. Everything else under /admin stays blocked.
+        // (The longer, more specific Allow rule wins over the shorter /admin Disallow.)
+        allow: ["/", "/admin/login"],
         disallow: ["/api/", "/admin", "/dashboard", "/doctor/", "/consultation/", "/book", "/locator/manage/", "/locator/paid"],
       },
     ],

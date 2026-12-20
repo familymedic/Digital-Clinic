@@ -39,6 +39,8 @@ export default function Footer() {
               <li><Link href="/how-it-works" className={linkClass}>How It Works</Link></li>
               <li><Link href="/doctors" className={linkClass}>Our Doctors</Link></li>
               <li><Link href="/services" className={linkClass}>Services</Link></li>
+              <li><Link href="/locator" className={linkClass}>Find Near Me</Link></li>
+              <li><Link href="/vaccination-centres" className={linkClass}>Vaccination Centres</Link></li>
               <li><Link href="/about" className={linkClass}>About</Link></li>
               <li><Link href="/faq" className={linkClass}>FAQ</Link></li>
             </ul>

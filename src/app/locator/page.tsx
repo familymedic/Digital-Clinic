@@ -117,6 +117,19 @@ export default function LocatorPage() {
           </div>
         </section>
 
+        <section className="mt-12" aria-labelledby="browse-vacc">
+          <h2 id="browse-vacc" className="text-xs font-extrabold tracking-[0.18em] text-teal-700">
+            BROWSE VACCINATION CENTRES
+          </h2>
+          <p className="mt-3 text-sm text-ink-700">
+            See every children&apos;s vaccination centre we list, by city and area, with timings and phone numbers.{" "}
+            <Link href="/vaccination-centres" className="font-extrabold text-teal-700 underline-offset-2 hover:underline">
+              Browse vaccination centres
+            </Link>
+            . Bachon ke tike ke markaz, shehar aur ilaqe ke hisaab se.
+          </p>
+        </section>
+
         <div className="mt-10 flex flex-col items-start gap-4 rounded-[28px] bg-[#fff6e8] p-6 sm:flex-row sm:items-center sm:justify-between sm:p-7">
           <div>
             <p className="text-lg font-extrabold text-ink-900">Prefer to see a doctor from home?</p>

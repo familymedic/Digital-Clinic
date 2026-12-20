@@ -1,6 +1,7 @@
 import type { MetadataRoute } from "next";
 import { createClient } from "@supabase/supabase-js";
 import { SITE_URL } from "@/lib/site";
+import { centrePath, cityPath, groupCentres, isRichCentre, loadCentres, MIN_CENTRES_FOR_LIST_PAGE, townPath } from "@/lib/vaccinationSeo";
 
 // sitemap.xml (SEO batch, 2026-10-07): the public static pages plus one URL
 // per approved doctor profile, read from the same `public_doctor_directory`
@@ -19,6 +20,7 @@ const STATIC_PATHS = [
   "/locator",
   "/locator/suggest",
   "/locator/list",
+  "/vaccination-centres",
   "/faq",
   "/calculators",
   "/calculators/bmi",
@@ -46,6 +48,26 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     } catch {
       // keep the static entries
     }
+  }
+
+  // Vaccination pages (migration 0104). Only pages with enough real information are offered to search
+  // engines: a list page needs at least MIN_CENTRES_FOR_LIST_PAGE centres, a centre page needs an address,
+  // vaccines and opening times. lastModified is the date the centre was last checked.
+  try {
+    const groups = groupCentres(await loadCentres());
+    const day = (d: string | null | undefined) => (d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(`${d}T00:00:00Z`) : undefined);
+    const newest = (cs: { last_verified: string | null }[]) => day(cs.map((c) => c.last_verified ?? "").sort().pop() || null);
+    for (const g of groups) {
+      if (g.centres.length >= MIN_CENTRES_FOR_LIST_PAGE) entries.push({ url: `${SITE_URL}${cityPath(g.city)}`, lastModified: newest(g.centres) });
+      for (const t of g.towns) {
+        if (t.centres.length >= MIN_CENTRES_FOR_LIST_PAGE) entries.push({ url: `${SITE_URL}${townPath(g.city, t.area)}`, lastModified: newest(t.centres) });
+        for (const c of t.centres) {
+          if (isRichCentre(c)) entries.push({ url: `${SITE_URL}${centrePath(c)}`, lastModified: day(c.last_verified) });
+        }
+      }
+    }
+  } catch {
+    // keep what we have
   }
   return entries;
 }
